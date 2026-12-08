@@ -11,6 +11,7 @@ ARG XLANG=de
 # x11-utils   → xdpyinfo (used in entrypoint to wait for display readiness)
 # xauth       → X authority cookie management (required by vncserver)
 # unzip       → extract Loxone Config installer if downloaded as .zip
+# socat       → forwards the Loxone Config MCP Server port (see entrypoint)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       wget \
@@ -36,6 +37,7 @@ RUN apt-get update \
       libxfixes3 \
       libxdamage1 \
       cabextract \
+      socat \
  && rm -rf /var/lib/apt/lists/*
 
 # Install KasmVNC — provides its own Xvnc server + modern web UI on port 6901
@@ -50,18 +52,25 @@ RUN wget -q "https://github.com/kasmtech/KasmVNC/releases/download/v${KASMVNC_VE
     > /usr/lib/kasmvncserver/select-de.sh \
  && chmod +x /usr/lib/kasmvncserver/select-de.sh
 
-# Debian wine-8.0: wine-11.0 (WineHQ) crashes on Apple Silicon Docker with
-# anon_mmap_fixed assertion even under Rosetta. wine-8.0 runs the Loxone
-# installer correctly. p7zip-full + msitools + cabextract: static DLL extraction
-# from vc_redist.x86.exe Burn bundle (tail CAB → MSI → msiextract → syswow64).
+# Wine from WineHQ stable — Debian 12's wine-8.0 lacks bcryptprimitives.dll,
+# so Loxone Config 17's Qt6WebEngine fails to initialize and the app crash-loops.
+# (This image targets native x86-64 hosts only; Apple Silicon uses
+# Dockerfile.arm64-fex, so the old Rosetta anon_mmap_fixed crash no longer applies.)
+# --install-recommends required — WineHQ uses Recommends for essential runtime deps.
+# p7zip-full + msitools + cabextract: static DLL extraction from vc_redist.x86.exe
+# Burn bundle (tail CAB → MSI → msiextract → syswow64).
 RUN dpkg --add-architecture i386 \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
-      wine \
-      wine64 \
-      wine32:i386 \
+      gnupg \
       p7zip-full \
       msitools \
+ && mkdir -p /etc/apt/keyrings \
+ && wget -qO /etc/apt/keyrings/winehq.key https://dl.winehq.org/wine-builds/winehq.key \
+ && echo "deb [arch=amd64,i386 signed-by=/etc/apt/keyrings/winehq.key] https://dl.winehq.org/wine-builds/debian/ bookworm main" \
+    > /etc/apt/sources.list.d/winehq.list \
+ && apt-get update \
+ && apt-get install -y --install-recommends winehq-stable \
  && wget -q -O /usr/bin/winetricks \
       https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks \
  && chmod +x /usr/bin/winetricks \
