@@ -36,6 +36,24 @@ logging:
   level: 30
 EOF
 
+# ── Stale X11 locks ───────────────────────────────────────────────────────────
+# `docker stop` kills Xvnc without cleanup, and /tmp lives in the container's
+# writable layer — so after `docker start` the old /tmp/.X1-lock is still there
+# and kasmvncserver refuses to start ("A VNC server is already running as :1").
+# Only remove the lock if the PID it names is not a live Xvnc process.
+DISPLAY_N="${DISPLAY_NUM#:}"
+X_LOCK="/tmp/.X${DISPLAY_N}-lock"
+X_PID="$(tr -dc '0-9' < "$X_LOCK" 2>/dev/null || true)"
+if [ -n "$X_PID" ] && grep -qx 'Xvnc' "/proc/$X_PID/comm" 2>/dev/null; then
+  echo "ERROR: Xvnc (PID $X_PID) is already running on $DISPLAY_NUM — not removing its lock"
+  exit 1
+fi
+if [ -e "$X_LOCK" ] || [ -e "/tmp/.X11-unix/X${DISPLAY_N}" ]; then
+  echo "KasmVNC: removing stale X11 lock for display $DISPLAY_NUM"
+fi
+rm -f "$X_LOCK" "/tmp/.X11-unix/X${DISPLAY_N}"
+rm -f "$HOME"/.vnc/*":${DISPLAY_N}.pid" 2>/dev/null || true
+
 # ── Start KasmVNC ─────────────────────────────────────────────────────────────
 # -noxstartup skips select-de.sh entirely — we start openbox ourselves below.
 # kasmvncserver daemonizes by default; web UI on port 6901 via kasmvnc.yaml.
