@@ -44,6 +44,7 @@ RUN dpkg --add-architecture i386 \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
       winehq-stable \
+      mesa-utils \
  && rm -rf /var/lib/apt/lists/* /tmp/*
 
 # ── Stage 2: ARM64 native + FEX-Emu ──────────────────────────────────────────
@@ -74,6 +75,10 @@ RUN apt-get update \
       msitools \
       p7zip-full \
       libglu1-mesa \
+      libgl1 \
+      libglx-mesa0 \
+      libgl1-mesa-dri \
+      libegl1 \
       libxcomposite1 \
       libxcursor1 \
       libxi6 \

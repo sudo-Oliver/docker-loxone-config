@@ -24,6 +24,8 @@ RUN apt-get update \
       unzip \
       openbox \
       libglu1-mesa \
+      libgl1-mesa-dri \
+      libglx-mesa0 \
       libxcomposite1 \
       libxcursor1 \
       libxi6 \

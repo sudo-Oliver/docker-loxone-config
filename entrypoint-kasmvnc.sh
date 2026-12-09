@@ -26,6 +26,8 @@ desktop:
     width: ${RES_W}
     height: ${RES_H}
   allow_resize: true
+encoding:
+  max_frame_rate: ${KASMVNC_MAX_FPS:-60}
 network:
   websocket_port: 6901
   ssl:
@@ -43,7 +45,8 @@ EOF
 # Only remove the lock if the PID it names is not a live Xvnc process.
 DISPLAY_N="${DISPLAY_NUM#:}"
 X_LOCK="/tmp/.X${DISPLAY_N}-lock"
-X_PID="$(tr -dc '0-9' < "$X_LOCK" 2>/dev/null || true)"
+X_PID=""
+[ -f "$X_LOCK" ] && X_PID="$(tr -dc '0-9' < "$X_LOCK" 2>/dev/null || true)"
 if [ -n "$X_PID" ] && grep -qx 'Xvnc' "/proc/$X_PID/comm" 2>/dev/null; then
   echo "ERROR: Xvnc (PID $X_PID) is already running on $DISPLAY_NUM — not removing its lock"
   exit 1
@@ -54,13 +57,28 @@ fi
 rm -f "$X_LOCK" "/tmp/.X11-unix/X${DISPLAY_N}"
 rm -f "$HOME"/.vnc/*":${DISPLAY_N}.pid" 2>/dev/null || true
 
+# ── GPU (optional, Linux hosts with Intel/AMD GPU) ───────────────────────────
+# LOXONE_GPU=1 + /dev/dri passed in (docker-compose.gpu.yml): Xvnc gets DRI3 on the
+# render node, so Mesa renders on the GPU instead of llvmpipe on the CPU.
+GPU_ARGS=""
+if [ "${LOXONE_GPU:-0}" = "1" ]; then
+  RENDER_NODE="${DRINODE:-$(ls /dev/dri/renderD* 2>/dev/null | head -1)}"
+  if [ -n "$RENDER_NODE" ] && [ -e "$RENDER_NODE" ]; then
+    GPU_ARGS="-hw3d -drinode $RENDER_NODE"
+    echo "GPU: using $RENDER_NODE"
+  else
+    echo "GPU: LOXONE_GPU=1 but no /dev/dri render node found — using software rendering"
+  fi
+fi
+
 # ── Start KasmVNC ─────────────────────────────────────────────────────────────
 # -noxstartup skips select-de.sh entirely — we start openbox ourselves below.
 # kasmvncserver daemonizes by default; web UI on port 6901 via kasmvnc.yaml.
 kasmvncserver "$DISPLAY_NUM" \
   -geometry "$VNC_RESOLUTION" \
   -depth 24 \
-  -noxstartup
+  -noxstartup \
+  $GPU_ARGS
 
 export DISPLAY="$DISPLAY_NUM"
 
@@ -78,9 +96,33 @@ fi
 
 echo "KasmVNC ready on display $DISPLAY — web UI at http://localhost:6901"
 
+# Keyboard: XKB_LAYOUT (falls back to XLANG), optional XKB_VARIANT and XKB_OPTIONS.
+# Example for Mac users: XKB_OPTIONS=altwin:ctrl_win makes Cmd act as Ctrl (Cmd+C/V/Z).
+apply_keyboard() {
+  set -- -layout "${XKB_LAYOUT:-${XLANG:-de}}"
+  [ -n "$XKB_VARIANT" ] && set -- "$@" -variant "$XKB_VARIANT"
+  # -option "" clears old options first, so a removed option does not stay active.
+  [ -n "$XKB_OPTIONS" ] && set -- "$@" -option "" -option "$XKB_OPTIONS"
+  setxkbmap "$@" 2>/dev/null || echo "keyboard: setxkbmap $* failed"
+}
+
 # ── Window manager + keyboard ─────────────────────────────────────────────────
+# Kiosk (default): Loxone Config's main window opens maximized and without a title bar,
+# so it fills the browser tab. Dialogs keep their frame. KIOSK=0 turns it off.
+OB_DIR="$HOME/.config/openbox"
+mkdir -p "$OB_DIR"
+if [ "${KIOSK:-1}" = "1" ] && [ -f /etc/xdg/openbox/rc.xml ]; then
+  sed 's|</applications>|  <application class="loxoneconfig.exe" type="normal">\
+    <decor>no</decor>\
+    <maximized>yes</maximized>\
+  </application>\
+</applications>|' /etc/xdg/openbox/rc.xml > "$OB_DIR/rc.xml"
+  echo "openbox: kiosk mode on"
+else
+  rm -f "$OB_DIR/rc.xml"
+fi
 openbox &
-setxkbmap "$XLANG" 2>/dev/null || true
+apply_keyboard
 
 # ── FEX-Emu rootfs config (ARM64 containers only) ────────────────────────────
 # HOME=/config is set at runtime by KasmVNC — build-time /root/.fex-emu is wrong dir.
@@ -89,8 +131,18 @@ setxkbmap "$XLANG" 2>/dev/null || true
 if [ -d /opt/fex-rootfs ] && command -v FEX >/dev/null 2>&1; then
   mkdir -p "$HOME/.fex-emu/RootFS"
   ln -sfn /opt/fex-rootfs "$HOME/.fex-emu/RootFS/wine"
-  printf '{"Config":{"RootFS":"wine"}}\n' > "$HOME/.fex-emu/Config.json"
-  echo "FEX: configured rootfs → /opt/fex-rootfs"
+  # GL thunk (experimental, off by default): x86-64 calls into libGL go to the native
+  # ARM64 libGL. Measured with FEX 2612 under KasmVNC: glxinfo crashed (GLXBadFBConfig)
+  # and glxgears was ~12 % slower than without the thunk. FEX_THUNKS=1 turns it on.
+  if [ "${FEX_THUNKS:-0}" = "1" ] && [ -d /usr/share/fex-emu/GuestThunks ]; then
+    printf '{"ThunksDB":{"GL":1}}\n' > "$HOME/.fex-emu/ThunksConfig.json"
+    printf '{"Config":{"RootFS":"wine","ThunkConfig":"%s"}}\n' "$HOME/.fex-emu/ThunksConfig.json" \
+      > "$HOME/.fex-emu/Config.json"
+    echo "FEX: configured rootfs → /opt/fex-rootfs, GL thunk on"
+  else
+    printf '{"Config":{"RootFS":"wine"}}\n' > "$HOME/.fex-emu/Config.json"
+    echo "FEX: configured rootfs → /opt/fex-rootfs, thunks off"
+  fi
 fi
 
 # ── Loxone project folder (LOXONE_PATH) ──────────────────────────────────────
