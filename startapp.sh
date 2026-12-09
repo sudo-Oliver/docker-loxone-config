@@ -1,5 +1,15 @@
 #!/bin/sh
 
+# Keyboard: XKB_LAYOUT (falls back to XLANG), optional XKB_VARIANT and XKB_OPTIONS.
+# Example for Mac users: XKB_OPTIONS=altwin:ctrl_win makes Cmd act as Ctrl (Cmd+C/V/Z).
+apply_keyboard() {
+  set -- -layout "${XKB_LAYOUT:-${XLANG:-de}}"
+  [ -n "$XKB_VARIANT" ] && set -- "$@" -variant "$XKB_VARIANT"
+  # -option "" clears old options first, so a removed option does not stay active.
+  [ -n "$XKB_OPTIONS" ] && set -- "$@" -option "" -option "$XKB_OPTIONS"
+  setxkbmap "$@" 2>/dev/null || echo "keyboard: setxkbmap $* failed"
+}
+
 echo "startapp: DISPLAY=$DISPLAY WINEARCH=$WINEARCH WINEPREFIX=$WINEPREFIX"
 
 find_loxone_exe() {
@@ -62,17 +72,36 @@ SYSTEM32="$WINEPREFIX/drive_c/windows/system32"
 SYSWOW64="$WINEPREFIX/drive_c/windows/syswow64"
 
 # Qt6WebEngineCore requires Windows 10. Old prefixes default to Win7.
-CURRENT_BUILD=$(wine reg query "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion" \
-    /v CurrentBuildNumber 2>/dev/null | awk '/CurrentBuildNumber/{print $NF}')
-if [ -z "$CURRENT_BUILD" ] || [ "${CURRENT_BUILD:-0}" -lt 10000 ] 2>/dev/null; then
-  echo "startapp: upgrading prefix to Windows 10 (was build ${CURRENT_BUILD:-unknown})..."
-  wine reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion" \
-      /v CurrentVersion /t REG_SZ /d "10.0" /f 2>/dev/null
-  wine reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion" \
-      /v CurrentBuildNumber /t REG_SZ /d "19045" /f 2>/dev/null
-  wine reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion" \
-      /v ProductName /t REG_SZ /d "Windows 10 Pro" /f 2>/dev/null
+# Each `wine reg` call starts wineserver, which costs seconds under FEX-Emu, so the
+# check runs only once per prefix. The marker lives in the prefix: a new prefix
+# (fresh install, or a new WINE_PREFIX_VOLUME) is checked again.
+WIN10_MARKER="$WINEPREFIX/.loxone-win10-ok"
+if [ ! -f "$WIN10_MARKER" ]; then
+  CURRENT_BUILD=$(wine reg query "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion" \
+      /v CurrentBuildNumber 2>/dev/null | awk '/CurrentBuildNumber/{print $NF}' | tr -d '\r')
+  if [ -z "$CURRENT_BUILD" ] || [ "${CURRENT_BUILD:-0}" -lt 10000 ] 2>/dev/null; then
+    echo "startapp: upgrading prefix to Windows 10 (was build ${CURRENT_BUILD:-unknown})..."
+    wine reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion" \
+        /v CurrentVersion /t REG_SZ /d "10.0" /f 2>/dev/null
+    wine reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion" \
+        /v CurrentBuildNumber /t REG_SZ /d "19045" /f 2>/dev/null \
+      && wine reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion" \
+        /v ProductName /t REG_SZ /d "Windows 10 Pro" /f 2>/dev/null \
+      && touch "$WIN10_MARKER"
+  else
+    touch "$WIN10_MARKER"
+  fi
 fi
+
+# HiDPI: LOXONE_DPI=144 (150 %) or 192 (200 %) scales Loxone Config for Retina screens.
+# Applied only when the value changes, to avoid a wineserver start on every launch.
+DPI_MARKER="$WINEPREFIX/.loxone-dpi"
+if [ -n "$LOXONE_DPI" ] && [ "$(cat "$DPI_MARKER" 2>/dev/null)" != "$LOXONE_DPI" ]; then
+  echo "startapp: setting Wine DPI to $LOXONE_DPI..."
+  wine reg add "HKCU\\Control Panel\\Desktop" /v LogPixels /t REG_DWORD /d "$LOXONE_DPI" /f 2>/dev/null \
+    && echo "$LOXONE_DPI" > "$DPI_MARKER"
+fi
+
 if [ ! -f "$SYSTEM32/mfc140u.dll" ]; then
   echo "startapp: mfc140u.dll missing from system32 — extracting x64 VC redist..."
   ensure_vc_redist "$SYSTEM32" "https://aka.ms/vs/17/release/vc_redist.x64.exe" "vc_redist.x64" "amd64"
@@ -84,11 +113,17 @@ fi
 
 echo "startapp: launching $LOXONE_EXE"
 export WINEDEBUG=-all
-export LIBGL_ALWAYS_SOFTWARE=1
-export MESA_GL_VERSION_OVERRIDE=4.5
+if [ "${LOXONE_GPU:-0}" = "1" ] && ls /dev/dri/renderD* >/dev/null 2>&1; then
+  echo "startapp: GPU rendering via /dev/dri"
+else
+  export LIBGL_ALWAYS_SOFTWARE=1
+  export MESA_GL_VERSION_OVERRIDE=4.5
+fi
+# llvmpipe renders on the CPU: let it use every core the container has.
+export LP_NUM_THREADS="${LP_NUM_THREADS:-$(nproc 2>/dev/null || echo 4)}"
 # Qt6WebEngineCore (embedded Chromium) reads this env var for Chromium flags.
 # --no-sandbox: required under FEX-Emu and Wine (Chromium sandbox uses syscalls
 # that conflict with FEX's exec interception layer).
 export QTWEBENGINE_CHROMIUM_FLAGS="${QTWEBENGINE_CHROMIUM_FLAGS:---no-sandbox}"
-setxkbmap "$XLANG" 2>/dev/null || true
+apply_keyboard
 exec wine "$LOXONE_EXE"

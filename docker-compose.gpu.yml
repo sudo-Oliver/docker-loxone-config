@@ -1,0 +1,13 @@
+# GPU override — Linux hosts with an Intel or AMD GPU only (not macOS: Colima and
+# Docker Desktop have no /dev/dri). Mesa then renders on the GPU instead of llvmpipe.
+# Use with KasmVNC: add it to COMPOSE_FILE in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.kasmvnc.yml:docker-compose.gpu.yml
+# Optional: DRINODE=/dev/dri/renderD129 to choose a render node (default: the first one).
+
+services:
+  loxone-config:
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      - LOXONE_GPU=1
+      - DRINODE=${DRINODE:-}

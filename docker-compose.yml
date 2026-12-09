@@ -19,10 +19,26 @@ services:
       - WINEPREFIX=/config/wine
       - WINEARCH=win32
       - XLANG=${XLANG:-de}
+      - XKB_LAYOUT=${XKB_LAYOUT:-}
+      - XKB_VARIANT=${XKB_VARIANT:-}
+      - XKB_OPTIONS=${XKB_OPTIONS:-}
       - VNC_PASSWORD=${VNC_PASSWORD:-}
       - SECURE_CONNECTION=${SECURE_CONNECTION:-0}
       - KEEP_APP_RUNNING=${KEEP_APP_RUNNING:-1}
     volumes:
       - "${CONFIG_PATH:-./config}:/config:rw"
+      # Wine prefix: a host folder by default. Set WINE_PREFIX_VOLUME=wine-prefix in .env to keep
+      # it in a Docker named volume instead. On macOS this is much faster, because Wine
+      # reads thousands of small files that otherwise cross the VM file share.
+      - "${WINE_PREFIX_VOLUME:-${CONFIG_PATH:-./config}/wine}:/config/wine:rw"
       - "${LOXONE_PATH:-./config/Loxone}:/config/wine/drive_c/users/app/Documents/Loxone:rw"
+    # /tmp in RAM: fast temp files for Wine, and no stale X11 locks after `docker stop`.
+    tmpfs:
+      - /tmp:size=${TMP_SIZE:-1g},mode=1777
+    # Upper bound for FEX + Wine + Qt6WebEngine, so long sessions cannot eat all VM memory.
+    mem_limit: ${MEM_LIMIT:-6g}
     restart: unless-stopped
+
+volumes:
+  wine-prefix:
+    name: loxone-config-wine-prefix
